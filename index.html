@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Photo → Google Maps Copier</title>
+  <!-- Tailwind via CDN (perfectly fine for a small static Netlify app) -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- exifr: tiny, modern EXIF reader (GPS-friendly) -->
+  <script src="https://cdn.jsdelivr.net/npm/exifr/dist/full.umd.js"></script>
+  <style>
+    /* Subtle focus ring for accessibility */
+    .focus-ring:focus { outline: none; box-shadow: 0 0 0 3px rgba(59,130,246,.5); }
+    .dropzone { border: 2px dashed #cbd5e1; }
+    .dropzone.dragover { border-color: #3b82f6; background: #eff6ff; }
+    .thumb { aspect-ratio: 4/3; object-fit: cover; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace; }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-900">
+  <header class="max-w-6xl mx-auto p-6">
+    <h1 class="text-2xl sm:text-3xl font-semibold">📸 Photo GPS → 📍 Google Maps Copier</h1>
+    <p class="text-slate-600 mt-1">Select or drop photos. Each photo shows a preview, a text box, and a Copy button that copies your text plus a Google Maps link from its GPS metadata.</p>
+  </header>
+
+  <main class="max-w-6xl mx-auto px-6 pb-20">
+    <!-- Controls -->
+    <section class="mb-4 flex flex-col sm:flex-row sm:items-center gap-3">
+      <div class="flex items-center gap-2">
+        <label class="inline-flex items-center gap-2 text-sm">
+          <input id="toggle-filename" type="checkbox" class="w-4 h-4" checked>
+          <span>Prefill text with filename (no extension)</span>
+        </label>
+      </div>
+      <div class="flex-1"></div>
+      <button id="clear-all" class="px-3 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 transition focus-ring text-sm">Clear All</button>
+    </section>
+
+    <!-- Dropzone / Picker -->
+    <section>
+      <div id="dz" class="dropzone rounded-2xl p-6 bg-white shadow-sm flex flex-col items-center justify-center gap-3">
+        <p class="text-slate-600">Drag & drop photos here or</p>
+        <label class="inline-flex items-center gap-2">
+          <input id="picker" type="file" accept="image/*" multiple class="hidden" />
+          <span class="px-4 py-2 rounded-xl bg-blue-600 text-white hover:bg-blue-700 transition focus-ring cursor-pointer">Choose Photos</span>
+        </label>
+        <p class="text-xs text-slate-500">Works best with images that contain EXIF GPS (typically JPEGs from phones/cameras). PNGs often lack GPS.</p>
+      </div>
+    </section>
+
+    <!-- Results grid -->
+    <section id="grid" class="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3"></section>
+  </main>
+
+  <template id="card-tpl">
+    <article class="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden flex flex-col">
+      <img class="thumb w-full bg-slate-100" alt="preview" />
+      <div class="p-4 flex flex-col gap-3">
+        <div class="text-xs text-slate-500 truncate mono filename"></div>
+        <div class="text-sm text-slate-600 geo-line">Reading EXIF…</div>
+        <textarea class="mono text-sm p-2 border border-slate-200 rounded-xl focus-ring resize-y min-h-[72px]" placeholder="Optional text to include with the link"></textarea>
+        <div class="flex gap-2 items-center">
+          <button class="copy px-3 py-2 rounded-xl bg-emerald-600 text-white hover:bg-emerald-700 transition focus-ring text-sm">Copy Text + Map Link</button>
+          <a class="openmap text-sm text-blue-700 hover:underline hidden" target="_blank" rel="noopener">Open Map</a>
+        </div>
+        <div class="text-xs text-slate-500 mono maplink"></div>
+      </div>
+    </article>
+  </template>
+
+  <script>
+    // --- Utilities ---
+    const byId = (id) => document.getElementById(id)
+    const tpl = byId('card-tpl')
+    const grid = byId('grid')
+    const dz = byId('dz')
+    const picker = byId('picker')
+    const toggleFilename = byId('toggle-filename')
+    const clearAllBtn = byId('clear-all')
+
+    function filenameNoExt(name) {
+      const i = name.lastIndexOf('.')
+      return i > 0 ? name.slice(0, i) : name
+    }
+
+    function mapsLink(lat, lng) {
+      // Simple, reliable Google Maps query link
+      return `https://www.google.com/maps?q=${lat.toFixed(6)},${lng.toFixed(6)}`
+    }
+
+    async function readGPS(file) {
+      try {
+        const data = await exifr.parse(file, { gps: true })
+        if (!data) return null
+        // exifr exposes decimal degrees as latitude/longitude when available
+        const { latitude, longitude } = data
+        if (typeof latitude === 'number' && typeof longitude === 'number') {
+          return { lat: latitude, lng: longitude }
+        }
+        return null
+      } catch (e) {
+        // Some formats (e.g., certain PNG/HEIC) may fail – handle gracefully
+        return null
+      }
+    }
+
+    function createCard({ file, url, name }) {
+      const node = tpl.content.firstElementChild.cloneNode(true)
+      const img = node.querySelector('img.thumb')
+      const fname = node.querySelector('.filename')
+      const geoLine = node.querySelector('.geo-line')
+      const textarea = node.querySelector('textarea')
+      const copyBtn = node.querySelector('button.copy')
+      const mapLinkElt = node.querySelector('.maplink')
+      const openMap = node.querySelector('.openmap')
+
+      img.src = url
+      img.alt = name
+      fname.textContent = name
+      if (toggleFilename.checked) textarea.value = filenameNoExt(name)
+
+      // Extract EXIF GPS and update UI
+      readGPS(file).then((gps) => {
+        if (!gps) {
+          geoLine.textContent = 'No GPS found in EXIF.'
+          copyBtn.disabled = true
+          copyBtn.classList.add('opacity-50', 'cursor-not-allowed')
+          return
+        }
+        const { lat, lng } = gps
+        const link = mapsLink(lat, lng)
+        geoLine.textContent = `GPS: ${lat.toFixed(6)}, ${lng.toFixed(6)}`
+        mapLinkElt.textContent = link
+        openMap.href = link
+        openMap.classList.remove('hidden')
+
+        // Copy behavior
+        copyBtn.addEventListener('click', async () => {
+          const text = textarea.value?.trim() ?? ''
+          const toCopy = text ? `${text}\n${link}` : link
+          try {
+            await navigator.clipboard.writeText(toCopy)
+            copyBtn.textContent = '✅ Copied!'
+            setTimeout(() => (copyBtn.textContent = 'Copy Text + Map Link'), 1200)
+          } catch (err) {
+            // Fallback prompt (in case clipboard API is blocked)
+            prompt('Copy the text below:', toCopy)
+          }
+        })
+      })
+
+      return node
+    }
+
+    // Handle selection
+    function handleFiles(fileList) {
+      const files = Array.from(fileList).filter(f => f.type.startsWith('image/'))
+      if (!files.length) return
+
+      for (const file of files) {
+        const url = URL.createObjectURL(file)
+        const card = createCard({ file, url, name: file.name })
+        grid.appendChild(card)
+      }
+    }
+
+    // Picker
+    picker.addEventListener('change', (e) => handleFiles(e.target.files))
+
+    // Drag & drop
+    dz.addEventListener('dragover', (e) => { e.preventDefault(); dz.classList.add('dragover') })
+    dz.addEventListener('dragleave', () => dz.classList.remove('dragover'))
+    dz.addEventListener('drop', (e) => {
+      e.preventDefault(); dz.classList.remove('dragover')
+      handleFiles(e.dataTransfer.files)
+    })
+
+    // Clear
+    clearAllBtn.addEventListener('click', () => {
+      grid.innerHTML = ''
+      picker.value = ''
+    })
+  </script>
+</body>
+</html>
